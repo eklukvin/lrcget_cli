@@ -193,42 +193,76 @@ def save_lyrics(output: Path, lyrics: str, force: bool) -> None:
             file.write(lyrics)
 
 
-def embed_lyrics(audio: Path, lyrics: str, force: bool) -> bool:
-    # Replace the audio file only after the new tag survives a read-back.
+def plain_lyric_keys(media: MediaFile) -> list[str]:
+    # MediaFile.lyrics only exposes the default USLT frame. Include other
+    # languages and descriptions, but leave SYLT and timestamped text intact.
+    keys = []
+    for key, value in media.mgfile.tags.items():
+        name = key.lower().removeprefix("txxx:")
+        if not (name.startswith("uslt:") or name in {
+            "uslt", "lyrics", "unsyncedlyrics", "©lyr", "wm/lyrics",
+        }):
+            continue
+        texts = getattr(value, "text", value)
+        if not isinstance(texts, list):
+            texts = [texts]
+        if not any(TIMESTAMP.search(str(text).lstrip("\ufeff")) for text in texts):
+            keys.append(key)
+    return keys
+
+
+def update_embedded_lyrics(audio: Path, lyrics: str | None, force: bool = False) -> bool:
+    """Set plain lyrics, or remove them when lyrics is None."""
     target = audio.resolve(strict=True)
     original = MediaFile(target, raise_on_unsupported_wav=True)
-    if original.lyrics and not force:
+    if lyrics is None:
+        if not plain_lyric_keys(original):
+            return False
+    elif original.lyrics and not force:
         return False
     keep_v23 = getattr(original.mgfile.tags, "version", None) == (2, 3, 0)
     with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
         staged = Path(tmp) / target.name
         shutil.copy2(target, staged)
         tags = MediaFile(staged, id3v23=keep_v23)
-        tags.lyrics = lyrics
+        if lyrics is None:
+            for key in plain_lyric_keys(tags):
+                del tags.mgfile.tags[key]
+        else:
+            tags.lyrics = lyrics
         tags.save()
-        if MediaFile(staged).lyrics != lyrics:
+        verified = MediaFile(staged)
+        if lyrics is None and plain_lyric_keys(verified):
+            raise ValueError("could not remove embedded plain lyrics")
+        if lyrics is not None and verified.lyrics != lyrics:
             raise ValueError("could not verify embedded lyrics")
         staged.replace(target)
     return True
 
 
-def process_audio(audio: Path, client: LRCLib, force: bool) -> bool:
+def process_audio(audio: Path, client: LRCLib, args: argparse.Namespace) -> bool:
     output = audio.with_suffix(".lrc")
-    if not force and output.exists():
+    lookup = args.force or not output.exists()
+    lyrics = client.lookup(read_track(audio)) if lookup else None
+    if not lookup:
         print(f"Skipped existing {output}")
-        return True
-    lyrics = client.lookup(read_track(audio))
-    if not lyrics:
+    elif not lyrics:
         print(f"No lyrics for {audio}", file=sys.stderr)
-        return False
-    if lyrics.synced:
-        save_lyrics(output, lyrics.text, force)
+    elif lyrics.synced:
+        save_lyrics(output, lyrics.text, args.force)
         print(f"Saved {output}")
-    elif embed_lyrics(audio, lyrics.text, force):
-        print(f"Embedded plain lyrics in {audio}")
-    else:
-        print(f"Kept existing embedded lyrics in {audio}")
-    return True
+
+    if args.remove_unsynced and output.is_file() and TIMESTAMP.search(
+        output.read_text(encoding="utf-8-sig", errors="replace")
+    ):
+        if update_embedded_lyrics(audio, None):
+            print(f"Removed embedded plain lyrics from {audio}")
+    elif lyrics and not lyrics.synced:
+        if update_embedded_lyrics(audio, lyrics.text, args.force):
+            print(f"Embedded plain lyrics in {audio}")
+        else:
+            print(f"Kept existing embedded lyrics in {audio}")
+    return not lookup or lyrics is not None
 
 
 def main(argv=None) -> int:
@@ -247,6 +281,10 @@ Exit status
                         help="one or more audio files or directories (recursive)")
     parser.add_argument("-f", "--force", "--overwrite", action="store_true",
                         help="refresh .lrc files or embedded lyrics, keeping .lrc on plain matches")
+    parser.add_argument("--remove-unsynced", action="store_true",
+                        help="remove embedded plain lyrics when a new or existing .lrc "
+                             "has timestamps. This saves a click in players that ask "
+                             "which lyrics to show.")
     args = parser.parse_intermixed_args(argv)
     if not shutil.which("ffprobe"):
         parser.error("ffprobe is required (install FFmpeg)")
@@ -267,7 +305,7 @@ Exit status
                 continue
             seen.add(key)
             try:
-                if not process_audio(audio, client, args.force):
+                if not process_audio(audio, client, args):
                     status = max(status, 1)
             except (OSError, ValueError, UnreadableFileError, HTTPException,
                     subprocess.TimeoutExpired) as error:

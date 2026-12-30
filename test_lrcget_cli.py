@@ -106,6 +106,69 @@ class CliTest(unittest.TestCase):
         self.assertEqual(MediaFile(path).lyrics, PLAIN)
         self.assertEqual(output.read_text(), "original")
 
+    def test_remove_unsynced_after_download(self):
+        song = self.audio("Band - Song.flac", lyrics=PLAIN, album="Demo")
+        self.http.return_value = response({"syncedLyrics": LRC})
+        self.assertEqual(lrcget_cli.main(["--remove-unsynced", str(song)]), 0)
+        self.assertEqual(song.with_suffix(".lrc").read_text(), LRC)
+        self.assertIsNone(MediaFile(song).lyrics)
+        self.assertEqual(MediaFile(song).album, "Demo")
+
+    def test_existing_lrc_cleanup_is_opt_in_and_offline(self):
+        for ext in ("mp3", "m4a", "flac", "ogg", "opus"):
+            with self.subTest(ext=ext):
+                song = self.audio(f"{ext}/Band - Song.{ext}", title="Song")
+                tags = MediaFile(song)
+                tags.lyrics = PLAIN
+                tags.save()
+                sidecar = song.with_suffix(".lrc")
+                sidecar.write_text(LRC, encoding="utf-8-sig")
+                original = song.read_bytes()
+                self.assertEqual(lrcget_cli.main([str(song)]), 0)
+                self.assertEqual(song.read_bytes(), original)
+                self.assertEqual(lrcget_cli.main(["--remove-unsynced", str(song.parent)]), 0)
+                self.assertIsNone(MediaFile(song).lyrics)
+                self.assertEqual(MediaFile(song).title, "Song")
+                self.assertEqual(sidecar.read_text(encoding="utf-8-sig"), LRC)
+        self.http.assert_not_called()
+
+    def test_cleanup_protects_plain_lyrics_without_a_timestamp(self):
+        song = self.audio("Band - Song.flac", lyrics=PLAIN)
+        original = song.read_bytes()
+        for text in ("", "  ", "[ar:Band]\nplain text"):
+            song.with_suffix(".lrc").write_text(text)
+            self.assertEqual(lrcget_cli.main(["--remove-unsynced", str(song)]), 0)
+            self.assertEqual(song.read_bytes(), original)
+        self.http.assert_not_called()
+
+    def test_cleanup_preserves_embedded_timed_lyrics(self):
+        song = self.audio("Band - Song.flac", lyrics=LRC, syncedlyrics=LRC, unsyncedlyrics=PLAIN)
+        song.with_suffix(".lrc").write_text(LRC)
+        self.assertEqual(lrcget_cli.main(["--remove-unsynced", str(song)]), 0)
+        tags = MediaFile(song).mgfile.tags
+        self.assertNotIn("unsyncedlyrics", tags)
+        self.assertEqual(tags["lyrics"], [LRC])
+        self.assertEqual(tags["syncedlyrics"], [LRC])
+
+    def test_force_cleanup_only_suppresses_plain_fallback_with_synced_lrc(self):
+        first = self.audio("Band - One.flac", lyrics="previous")
+        second = self.audio("Band - Two.flac")
+        first.with_suffix(".lrc").write_text(LRC)
+        self.http.side_effect = [response(data) for data in ({"plainLyrics": PLAIN}, []) * 2]
+        self.assertEqual(lrcget_cli.main(["-f", "--remove-unsynced", str(self.root)]), 0)
+        self.assertIsNone(MediaFile(first).lyrics)
+        self.assertEqual(first.with_suffix(".lrc").read_text(), LRC)
+        self.assertEqual(MediaFile(second).lyrics, PLAIN)
+        self.assertFalse(second.with_suffix(".lrc").exists())
+
+    def test_failed_lrc_write_leaves_embedded_lyrics_intact(self):
+        song = self.audio("Band - Song.flac", lyrics=PLAIN)
+        original = song.read_bytes()
+        self.http.return_value = response({"syncedLyrics": LRC})
+        with patch("lrcget_cli.save_lyrics", side_effect=OSError("disk full")):
+            self.assertEqual(lrcget_cli.main(["--remove-unsynced", str(song)]), 1)
+        self.assertEqual(song.read_bytes(), original)
+
     def test_force_preserves_lyrics_on_missing_lyrics_or_network_error(self):
         path = self.audio("Band - Song.flac")
         output = path.with_suffix(".lrc")

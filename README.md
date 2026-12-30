@@ -39,7 +39,21 @@ Use `-f` (`--force`, `--overwrite`) to look them up again.
 | Synced lyrics | Create `Title.lrc` beside `Title.flac` | Create or replace the `.lrc` file |
 | Plain lyrics only | Keep existing embedded lyrics or add them if missing | Update the embedded lyrics and keep any existing `.lrc` file |
 
-Embedding preserves the encoded audio. The CLI verifies the tags on a
+### Embedded lyrics
+
+Some players ask which lyrics to show when a track has both embedded plain
+lyrics and a synced `.lrc` file. Use `--remove-unsynced` to skip that choice
+and save a click.
+
+```sh
+lrcget_cli --remove-unsynced Music/
+```
+
+This removes embedded plain lyrics when a new or existing `.lrc` file contains
+timestamps. Existing files qualify without `-f` or a network lookup. Even with
+`-f`, the CLI keeps the synced file and avoids embedding a plain fallback.
+
+Tag changes preserve the encoded audio. The CLI verifies the tags on a
 temporary copy before replacing the original, so allow enough free space for
 one extra copy of the largest track.
 
