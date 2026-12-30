@@ -59,6 +59,34 @@ class CliTest(unittest.TestCase):
         self.http.assert_called_once()
         self.assertEqual(path.with_suffix(".lrc").read_text(encoding="utf-8"), LRC)
 
+    def test_multiple_songs_in_argument_order(self):
+        songs = [self.audio(f"Band - {name}.flac") for name in ("Three", "One", "Two")]
+        self.http.side_effect = [response({"syncedLyrics": LRC}) for _ in songs]
+        self.assertEqual(lrcget_cli.main(list(map(str, songs))), 0)
+        titles = [self.request(i)[1]["track_name"][0] for i in range(3)]
+        self.assertEqual(titles, ["Three", "One", "Two"])
+        for song in songs:
+            self.assertEqual(song.with_suffix(".lrc").read_text(), LRC)
+
+    def test_force_with_overlapping_file_and_directory(self):
+        first = self.audio("album/Band - One.flac")
+        second = self.audio("album/Band - Two.mp3")
+        for song in (first, second):
+            song.with_suffix(".lrc").write_text("old")
+        self.http.side_effect = [response({"syncedLyrics": LRC}) for _ in range(2)]
+        self.assertEqual(lrcget_cli.main([str(first), "-f", str(self.root)]), 0)
+        self.assertEqual(self.http.call_count, 2)
+        for song in (first, second):
+            self.assertEqual(song.with_suffix(".lrc").read_text(), LRC)
+
+    def test_multiple_paths_continue_after_failure(self):
+        first = self.audio("Band - One.flac")
+        second = self.audio("Band - Two.flac")
+        self.http.side_effect = [TimeoutError("offline"), response({"syncedLyrics": LRC})]
+        self.assertEqual(lrcget_cli.main([str(first), str(second)]), 1)
+        self.assertFalse(first.with_suffix(".lrc").exists())
+        self.assertEqual(second.with_suffix(".lrc").read_text(), LRC)
+
     def test_overwrite_file_and_directory(self):
         path = self.audio("album/Band - Song.flac")
         output = path.with_suffix(".lrc")

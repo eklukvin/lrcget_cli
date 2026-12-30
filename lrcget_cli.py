@@ -212,6 +212,25 @@ def embed_lyrics(audio: Path, lyrics: str, force: bool) -> bool:
     return True
 
 
+def process_audio(audio: Path, client: LRCLib, force: bool) -> bool:
+    output = audio.with_suffix(".lrc")
+    if not force and output.exists():
+        print(f"Skipped existing {output}")
+        return True
+    lyrics = client.lookup(read_track(audio))
+    if not lyrics:
+        print(f"No lyrics for {audio}", file=sys.stderr)
+        return False
+    if lyrics.synced:
+        save_lyrics(output, lyrics.text, force)
+        print(f"Saved {output}")
+    elif embed_lyrics(audio, lyrics.text, force):
+        print(f"Embedded plain lyrics in {audio}")
+    else:
+        print(f"Kept existing embedded lyrics in {audio}")
+    return True
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
@@ -224,46 +243,40 @@ Exit status
      or the scan found no audio files.
   2  Invalid arguments or missing ffprobe.""",
     )
-    parser.add_argument("path", type=Path, help="audio file or directory (recursive)")
+    parser.add_argument("paths", metavar="path", nargs="+", type=Path,
+                        help="one or more audio files or directories (recursive)")
     parser.add_argument("-f", "--force", "--overwrite", action="store_true",
                         help="refresh .lrc files or embedded lyrics, keeping .lrc on plain matches")
-    args = parser.parse_args(argv)
-    path = args.path
-    if not (path.is_file() or path.is_dir()):
-        parser.error(f"not a file or directory: {path}")
+    args = parser.parse_intermixed_args(argv)
     if not shutil.which("ffprobe"):
         parser.error("ffprobe is required (install FFmpeg)")
 
     client = LRCLib()
-    failed = False
-    found = False
-    for audio in audio_files(path):
-        found = True
-        output = audio.with_suffix(".lrc")
-        try:
-            if not args.force and output.exists():
-                print(f"Skipped existing {output}")
+    status = 0
+    seen = set()
+    for path in args.paths:
+        if not (path.is_file() or path.is_dir()):
+            print(f"Not a file or directory: {path}", file=sys.stderr)
+            status = 2
+            continue
+        found = False
+        for audio in audio_files(path):
+            found = True
+            key = audio.absolute()
+            if key in seen:
                 continue
-            lyrics = client.lookup(read_track(audio))
-            if not lyrics:
-                print(f"No lyrics for {audio}", file=sys.stderr)
-                failed = True
-                continue
-            if lyrics.synced:
-                save_lyrics(output, lyrics.text, args.force)
-                print(f"Saved {output}")
-            elif embed_lyrics(audio, lyrics.text, args.force):
-                print(f"Embedded plain lyrics in {audio}")
-            else:
-                print(f"Kept existing embedded lyrics in {audio}")
-        except (OSError, ValueError, UnreadableFileError, HTTPException,
-                subprocess.TimeoutExpired) as error:
-            print(f"{audio}: {error}", file=sys.stderr)
-            failed = True
-    if not found:
-        print(f"No audio files in {path}", file=sys.stderr)
-        return 1
-    return int(failed)
+            seen.add(key)
+            try:
+                if not process_audio(audio, client, args.force):
+                    status = max(status, 1)
+            except (OSError, ValueError, UnreadableFileError, HTTPException,
+                    subprocess.TimeoutExpired) as error:
+                print(f"{audio}: {error}", file=sys.stderr)
+                status = max(status, 1)
+        if not found:
+            print(f"No audio files in {path}", file=sys.stderr)
+            status = max(status, 1)
+    return status
 
 
 if __name__ == "__main__":

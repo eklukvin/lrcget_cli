@@ -1,7 +1,7 @@
 # lrcget_cli
 
-Download lyrics from [LRCLIB](https://lrclib.net/) for a single audio file or
-a directory tree. The CLI saves synced lyrics beside each track as a UTF-8
+Download lyrics from [LRCLIB](https://lrclib.net/) for audio files or entire
+directory trees. The CLI saves synced lyrics beside each track as a UTF-8
 `.lrc` file. **If only plain lyrics are available, it writes them into the
 audio file’s tags.**
 
@@ -21,10 +21,12 @@ the environment with `source .venv/bin/activate` from the repository directory.
 
 ## Usage
 
-Pass an audio file or a directory to scan recursively.
+Pass one or more files or directories in any combination. The CLI scans
+directories recursively and processes each path once.
 
 ```sh
 lrcget_cli "Music/Artist - Title.flac"
+lrcget_cli "Song One.mp3" "Song Two.flac" "Song Three.m4a"
 lrcget_cli Music/
 lrcget_cli -f Music/
 ```
