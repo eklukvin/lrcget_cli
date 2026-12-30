@@ -213,7 +213,17 @@ def embed_lyrics(audio: Path, lyrics: str, force: bool) -> bool:
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Processing continues after individual failures.
+
+Exit status
+  0  All tracks succeeded or were skipped.
+  1  A lookup or file operation failed, lyrics were unavailable,
+     or the scan found no audio files.
+  2  Invalid arguments or missing ffprobe.""",
+    )
     parser.add_argument("path", type=Path, help="audio file or directory (recursive)")
     parser.add_argument("-f", "--force", "--overwrite", action="store_true",
                         help="refresh .lrc files or embedded lyrics, keeping .lrc on plain matches")

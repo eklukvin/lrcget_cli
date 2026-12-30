@@ -52,14 +52,6 @@ and duration and skips matches that point to multiple artists.
 email address in the User-Agent. Set `LRCLIB_CONTACT` to the contact you want
 to share. By default the CLI sends only its name and version.
 
-## Exit status
-
-A directory scan continues after individual failures.
-
-- `0` — All tracks succeeded or were skipped.
-- `1` — A lookup or file operation failed, lyrics were unavailable, or the scan found no audio files.
-- `2` — Invalid arguments or missing `ffprobe`.
-
 ## Development
 
 Use `python -m pip install -e .` to make source edits take effect without
