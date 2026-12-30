@@ -41,8 +41,9 @@ Use `-f` (`--force`, `--overwrite`) to look them up again.
 
 ### Stanza breaks
 
-Use `--stanzas` to separate verses and choruses with blank lines in players
-that display them, such as Musicolet.
+If synced lyrics look like a wall of text, use `--stanzas` to add blank lines
+between sections such as verses and choruses. Players like Musicolet display
+these breaks.
 
 ```sh
 lrcget_cli --stanzas Music/
