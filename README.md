@@ -7,21 +7,26 @@ audio file’s tags.**
 
 ## Setup
 
-Use Python 3.10 or later and make sure `ffprobe` (part of FFmpeg) is on your
-`PATH`. Install MediaFile in the Python environment you’ll use to run the CLI.
+Install Python 3.10+ and FFmpeg, with `ffprobe` on your `PATH`. From the
+repository directory, create a virtual environment and install the CLI.
 
 ```sh
-python3 -m pip install mediafile==0.18.0
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install .
 ```
+
+You can now run `lrcget_cli` from any directory. In a new shell, reactivate
+the environment with `source .venv/bin/activate` from the repository directory.
 
 ## Usage
 
-From the repository directory, pass an audio file or a directory to scan recursively.
+Pass an audio file or a directory to scan recursively.
 
 ```sh
-python3 lrcget_cli.py "Music/Artist - Title.flac"
-python3 lrcget_cli.py Music/
-python3 lrcget_cli.py -f Music/
+lrcget_cli "Music/Artist - Title.flac"
+lrcget_cli Music/
+lrcget_cli -f Music/
 ```
 
 By default, the CLI skips tracks that already have a matching `.lrc` file.
@@ -55,6 +60,8 @@ A directory scan continues after individual failures.
 - `1` — A lookup or file operation failed, lyrics were unavailable, or the scan found no audio files.
 - `2` — Invalid arguments or missing `ffprobe`.
 
-## Tests
+## Development
 
-Run `python3 -m unittest` with Python 3.11+ and FFmpeg. The tests run offline.
+Use `python -m pip install -e .` to make source edits take effect without
+reinstalling. Run the offline tests with `python -m unittest` from the repository
+directory (Python 3.11+ and FFmpeg required).

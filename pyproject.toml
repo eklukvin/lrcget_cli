@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77.0.3"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lrcget_cli"
+version = "0.1"
+description = "Download synced lyrics from LRCLIB or embed plain lyrics in audio files."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = ["mediafile==0.18.0"]
+
+[project.scripts]
+lrcget_cli = "lrcget_cli:main"
+
+[tool.setuptools]
+py-modules = ["lrcget_cli"]
