@@ -47,6 +47,24 @@ class CliTest(unittest.TestCase):
         url = urlsplit(self.http.call_args_list[index].args[0].full_url)
         return url.path, parse_qs(url.query)
 
+    def test_explicit_and_default_get_are_equivalent(self):
+        songs = [self.audio(f"Band - {name}.flac") for name in ("One", "Two")]
+        self.http.side_effect = [response({"syncedLyrics": LRC}) for _ in range(4)]
+        for prefix in ([], ["get"]):
+            args = [*prefix, str(songs[0]), "-f", str(songs[1])]
+            self.assertEqual(lrcget_cli.main(args), 0)
+            for song in songs:
+                self.assertEqual(song.with_suffix(".lrc").read_text(), LRC)
+        self.assertEqual(self.request(0), self.request(2))
+        self.assertEqual(self.request(1), self.request(3))
+
+    def test_get_requires_a_path(self):
+        for args in ([], ["get"]):
+            with self.assertRaises(SystemExit) as error:
+                lrcget_cli.main(args)
+            self.assertEqual(error.exception.code, 2)
+        self.http.assert_not_called()
+
     def test_file_uses_tags_and_preserves_existing_lrc(self):
         path = self.audio("01 - Wrong - Name.flac", title="Тест", artist="A & B", album="Demo")
         self.http.return_value = response({"syncedLyrics": LRC})

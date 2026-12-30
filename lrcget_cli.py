@@ -292,8 +292,18 @@ def process_audio(audio: Path, client: LRCLib, args: argparse.Namespace) -> bool
 
 
 def main(argv=None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    # Dispatch before parsing so options can still appear between paths.
+    # argparse's parse_intermixed_args does not support subparsers.
+    if argv and argv[0] == "get":
+        argv = argv[1:]
+    return get(argv)
+
+
+def get(argv) -> int:
     parser = argparse.ArgumentParser(
-        description=__doc__,
+        usage="%(prog)s [get] [options] path [path ...]",
+        description=f"{__doc__}\n\nThe get command is the default. You can omit it.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Processing continues after individual failures.
 

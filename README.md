@@ -21,11 +21,18 @@ the environment with `source .venv/bin/activate` from the repository directory.
 
 ## Usage
 
-Pass one or more files or directories in any combination. The CLI scans
-directories recursively and processes each path once.
+`get` is the default command. These two calls do the same thing.
 
 ```sh
 lrcget_cli "Music/Artist - Title.flac"
+lrcget_cli get "Music/Artist - Title.flac"
+```
+
+Pass one or more files or directories in any combination. The CLI scans
+directories recursively and processes each path once. Use `./get` for a
+directory named `get`.
+
+```sh
 lrcget_cli "Song One.mp3" "Song Two.flac" "Song Three.m4a"
 lrcget_cli Music/
 lrcget_cli -f Music/
