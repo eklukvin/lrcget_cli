@@ -90,6 +90,27 @@ def read_track(path: Path) -> Track:
 class Lyrics:
     text: str
     synced: bool
+    plain: str | None = None
+
+
+def restore_stanzas(synced: str, plain: str) -> str:
+    """Copy paragraph breaks only if the two versions agree line for line."""
+    lines = synced.splitlines(keepends=True)
+    timed = []
+    for i, line in enumerate(lines):
+        text = TIMESTAMP.sub("", line.lstrip("\ufeff")).strip()
+        if text and not re.fullmatch(r"\[[a-zA-Z]+:.*\]", text):
+            timed.append((i, text))
+    untimed = [(i, s.strip()) for i, s in enumerate(plain.splitlines()) if s.strip()]
+    if [text for _, text in timed] != [text for _, text in untimed]:
+        return synced
+
+    for n in range(1, len(timed)):
+        i = timed[n][0]
+        # A blank or timestamp-only line in the LRC already separates these lines.
+        if untimed[n][0] > untimed[n - 1][0] + 1 and i == timed[n - 1][0] + 1:
+            lines[i] = ("\r\n" if lines[i - 1].endswith("\r\n") else "\n") + lines[i]
+    return "".join(lines)
 
 
 def parse_lyrics(record) -> Lyrics | None:
@@ -99,11 +120,13 @@ def parse_lyrics(record) -> Lyrics | None:
         raise ValueError("invalid LRCLIB record")
     if record.get("instrumental"):
         return None
+    plain = record.get("plainLyrics")
+    if not isinstance(plain, str) or not plain.strip():
+        plain = None
     synced = record.get("syncedLyrics")
     if isinstance(synced, str) and TIMESTAMP.search(synced):
-        return Lyrics(synced, True)
-    plain = record.get("plainLyrics")
-    if isinstance(plain, str) and plain.strip():
+        return Lyrics(synced, True, plain)
+    if plain:
         return Lyrics(plain, False)
     return None
 
@@ -249,7 +272,10 @@ def process_audio(audio: Path, client: LRCLib, args: argparse.Namespace) -> bool
     elif not lyrics:
         print(f"No lyrics for {audio}", file=sys.stderr)
     elif lyrics.synced:
-        save_lyrics(output, lyrics.text, args.force)
+        text = lyrics.text
+        if args.stanzas and lyrics.plain:
+            text = restore_stanzas(text, lyrics.plain)
+        save_lyrics(output, text, args.force)
         print(f"Saved {output}")
 
     if args.remove_unsynced and output.is_file() and TIMESTAMP.search(
@@ -281,6 +307,9 @@ Exit status
                         help="one or more audio files or directories (recursive)")
     parser.add_argument("-f", "--force", "--overwrite", action="store_true",
                         help="refresh .lrc files or embedded lyrics, keeping .lrc on plain matches")
+    parser.add_argument("--stanzas", action="store_true",
+                        help="copy blank lines from matching plain lyrics into downloaded "
+                             ".lrc files without changing timestamps")
     parser.add_argument("--remove-unsynced", action="store_true",
                         help="remove embedded plain lyrics when a new or existing .lrc "
                              "has timestamps. This saves a click in players that ask "

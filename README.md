@@ -39,6 +39,20 @@ Use `-f` (`--force`, `--overwrite`) to look them up again.
 | Synced lyrics | Create `Title.lrc` beside `Title.flac` | Create or replace the `.lrc` file |
 | Plain lyrics only | Keep existing embedded lyrics or add them if missing | Update the embedded lyrics and keep any existing `.lrc` file |
 
+### Stanza breaks
+
+Use `--stanzas` to separate verses and choruses with blank lines in players
+that display them, such as Musicolet.
+
+```sh
+lrcget_cli --stanzas Music/
+```
+
+The CLI copies paragraph breaks from LRCLIB’s plain lyrics when the words
+match line by line. It preserves the original timestamps and any existing
+gaps. If the plain lyrics are missing or differ, the synced text stays as
+downloaded. Add `-f` to download fresh copies of existing `.lrc` files.
+
 ### Embedded lyrics
 
 Some players ask which lyrics to show when a track has both embedded plain

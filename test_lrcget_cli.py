@@ -191,6 +191,39 @@ class CliTest(unittest.TestCase):
         self.assertEqual(path.with_suffix(".lrc").read_text(), LRC)
         self.assertEqual(path.read_bytes(), original)
 
+    def test_stanzas_are_opt_in_and_use_the_same_record(self):
+        song = self.audio("Band - Song.flac")
+        output = song.with_suffix(".lrc")
+        record = {"syncedLyrics": LRC, "plainLyrics": "Тест\n\nEnd"}
+        self.http.side_effect = [response(record), response(record)]
+        self.assertEqual(lrcget_cli.main([str(song)]), 0)
+        self.assertEqual(output.read_text(), LRC)
+        self.assertEqual(lrcget_cli.main(["--stanzas", str(song)]), 0)
+        self.assertEqual(output.read_text(), LRC)
+        self.assertEqual(lrcget_cli.main(["--stanzas", "-f", str(song)]), 0)
+        self.assertEqual(output.read_text(), "[00:00.00] Тест\n\n[00:02.30] End\n")
+        self.assertEqual(self.http.call_count, 2)
+
+    def test_stanzas_use_plain_text_from_selected_search_result(self):
+        song = self.audio("Band - Song.flac")
+        match = dict(trackName="Song", artistName="Band", duration=4,
+                     syncedLyrics=LRC, plainLyrics="Тест\n\nEnd")
+        self.http.side_effect = [response({"plainLyrics": PLAIN}), response([match])]
+        self.assertEqual(lrcget_cli.main(["--stanzas", str(song)]), 0)
+        self.assertEqual(song.with_suffix(".lrc").read_text(), LRC.replace("Тест\n", "Тест\n\n"))
+
+    def test_stanzas_preserve_existing_gaps_and_formatting(self):
+        synced = ("[ar:Band]\r\n[00:00.00] A\r\n[00:01.00]B\r\n"
+                  "[00:02.00] \r\n[00:03.00] A\r\n\r\n[00:04.00] B")
+        plain = "\n A\n  \n\nB\n\nA\n\nB\n\n"
+        result = lrcget_cli.restore_stanzas(synced, plain)
+        self.assertEqual(result, synced.replace(" A\r\n[00:01", " A\r\n\r\n[00:01"))
+        self.assertEqual(lrcget_cli.restore_stanzas(result, plain), result)
+
+    def test_stanzas_do_not_guess(self):
+        for plain in ("", PLAIN, "Тест\n\nDifferent", "Тест\n\nEnd\nExtra", "End\n\nТест"):
+            self.assertEqual(lrcget_cli.restore_stanzas(LRC, plain), LRC)
+
     def test_plain_from_search_preserves_existing_tags(self):
         for ext in ("mp3", "flac", "m4a", "ogg", "opus"):
             with self.subTest(ext=ext):
