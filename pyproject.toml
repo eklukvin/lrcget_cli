@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "lrcget_cli"
 version = "0.1"
-description = "Download synced lyrics from LRCLIB or embed plain lyrics in audio files."
+description = "Download and publish synced lyrics on LRCLIB or embed plain lyrics in audio files."
 readme = "README.md"
 license = "MIT"
 requires-python = ">=3.10"

@@ -1,8 +1,8 @@
 # lrcget_cli
 
-Download lyrics from [LRCLIB](https://lrclib.net/) for audio files or entire
-directory trees. The CLI saves synced lyrics beside each track as a UTF-8
-`.lrc` file. **If only plain lyrics are available, it writes them into the
+Download lyrics from [LRCLIB](https://lrclib.net/) or [publish](#publishing)
+your own synced lyrics. Downloads go into a UTF-8 `.lrc` file beside each
+track. **If only plain lyrics are available, the CLI writes them into the
 audio file’s tags.**
 
 ## Setup
@@ -29,8 +29,8 @@ lrcget_cli get "Music/Artist - Title.flac"
 ```
 
 Pass one or more files or directories in any combination. The CLI scans
-directories recursively and processes each path once. Use `./get` for a
-directory named `get`.
+directories recursively and processes each path once. Use `./get` or
+`./publish` for directories named after commands.
 
 ```sh
 lrcget_cli "Song One.mp3" "Song Two.flac" "Song Three.m4a"
@@ -79,16 +79,43 @@ Tag changes preserve the encoded audio. The CLI verifies the tags on a
 temporary copy before replacing the original, so allow enough free space for
 one extra copy of the largest track.
 
+## Publishing
+
+Pass one or more audio files or directories to `publish`. For `Song.flac`,
+the CLI reads `Song.lrc` from the same directory. Each track needs a title,
+artist, album and duration (1–3600 seconds). The UTF-8 lyrics file must
+contain at least one timestamped line of text.
+
+```sh
+lrcget_cli publish --dry-run "Music/Artist - Title.flac"
+lrcget_cli publish "Music/Artist - Title.flac"
+```
+
+`--dry-run` sends track metadata to LRCLIB and shows what would change
+without uploading lyrics. The preview compares both the synced lyrics and
+the plain text derived from them. The plain version keeps stanza breaks and
+section labels and drops timestamps and LRC headers. Audio stays local.
+
+Without `--dry-run`, the CLI asks for confirmation before each **public
+submission**. Type `y` to publish or press Enter to skip. Unchanged tracks
+are skipped automatically. After confirmation, the CLI completes LRCLIB’s
+anti-spam proof of work, which can take a little time. No account or API key
+is required.
+
+Check the diff carefully, especially if the existing version has word-level
+timing. Publishing an LRC replaces that timing with line timing. LRCLIB’s
+[experimental publishing API](https://lrclib.net/docs#publish-a-new-lyrics)
+keeps earlier revisions.
+
 ## Matching
 
 The CLI sends the track’s title, artist, album and duration to LRCLIB.
 It infers missing artist and title information from filenames like
-`Artist - Title.flac`. If the artist is still unknown, it searches by title
-and duration and skips matches that point to multiple artists.
+`Artist - Title.flac`. If the artist is still unknown, `get` searches by
+title and duration and skips ambiguous matches. `publish` requires an artist.
 
-[LRCLIB asks clients](https://lrclib.net/docs.txt) to include a project URL or
-email address in the User-Agent. Set `LRCLIB_CONTACT` to the contact you want
-to share. By default the CLI sends only its name and version.
+The CLI identifies itself to LRCLIB with its name, version and GitHub URL.
+Set `LRCLIB_CONTACT` to use a different project URL or contact email.
 
 ## Development
 

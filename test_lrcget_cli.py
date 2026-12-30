@@ -328,6 +328,147 @@ class CliTest(unittest.TestCase):
         self.assertIn("ambiguous", self.stderr.getvalue())
         self.assertFalse(path.with_suffix(".lrc").exists())
 
+    def publish_song(self, name="Song"):
+        song = self.audio(f"{name}.flac", title=name, artist="Band", album="Demo")
+        song.with_suffix(".lrc").write_text(LRC, encoding="utf-8-sig")
+        return str(song)
+
+    def test_publish_preview_only_gets_track_metadata(self):
+        song = self.publish_song()
+        self.http.return_value = response(dict(
+            trackName="Song", artistName="Band", albumName="Demo", duration=4,
+            syncedLyrics="[00:00.01] Old", plainLyrics="Old", hasWordSync=True,
+        ))
+        with patch("builtins.input") as prompt:
+            self.assertEqual(lrcget_cli.main(["publish", "--dry-run", song]), 0)
+        prompt.assert_not_called()
+        self.http.assert_called_once()
+        self.assertEqual(self.request(0), ("/api/get", {
+            "artist_name": ["Band"], "track_name": ["Song"],
+            "album_name": ["Demo"], "duration": ["4"],
+        }))
+        self.assertEqual(self.http.call_args.args[0].get_method(), "GET")
+        self.assertIsNone(self.http.call_args.args[0].data)
+        preview = self.stdout.getvalue()
+        for change in ("-Old", "+Тест", "-[00:00.01] Old", "+[00:00.00] Тест", "word timing"):
+            self.assertIn(change, preview)
+
+    def test_publish_confirmed_new_track(self):
+        song = self.publish_song()
+        created = io.BytesIO()
+        created.status = 201
+        self.http.side_effect = [
+            HTTPError("url", 404, "missing", {}, None),
+            response({"prefix": "demo", "target": "FF" * 32}),
+            created,
+        ]
+        with patch("builtins.input", return_value="yes") as prompt:
+            self.assertEqual(lrcget_cli.main(["publish", song]), 0, self.stderr.getvalue())
+        prompt.assert_called_once()
+        requests = [call.args[0] for call in self.http.call_args_list]
+        self.assertEqual([r.get_method() for r in requests], ["GET", "POST", "POST"])
+        self.assertEqual(self.request(1), ("/api/request-challenge", {}))
+        self.assertEqual(self.request(2), ("/api/publish", {}))
+        self.assertEqual(requests[2].get_header("X-publish-token"), "demo:0")
+        self.assertEqual(requests[2].get_header("Content-type"), "application/json")
+        self.assertEqual(json.loads(requests[2].data), {
+            "trackName": "Song", "artistName": "Band", "albumName": "Demo",
+            "duration": 4, "plainLyrics": PLAIN.strip(), "syncedLyrics": LRC,
+        })
+        self.assertIn("Published", self.stdout.getvalue())
+
+    def test_publish_unchanged_does_not_prompt(self):
+        song = self.publish_song()
+        self.http.return_value = response(dict(syncedLyrics=LRC.strip(), plainLyrics=PLAIN))
+        with patch("builtins.input") as prompt:
+            self.assertEqual(lrcget_cli.main(["publish", song]), 0)
+        prompt.assert_not_called()
+        self.http.assert_called_once()
+        self.assertIn("Already up to date", self.stdout.getvalue())
+
+    def test_publish_batch_prompts_for_each_change_and_defaults_to_no(self):
+        first = self.publish_song("First")
+        self.publish_song("Second")
+        self.http.side_effect = [response({"plainLyrics": "old"}) for _ in range(2)]
+        with patch("builtins.input", side_effect=["", "no"]) as prompt:
+            self.assertEqual(lrcget_cli.main(["publish", first, str(self.root)]), 0)
+        self.assertEqual(prompt.call_count, 2)
+        self.assertEqual(self.http.call_count, 2)
+        self.assertTrue(all(c.args[0].get_method() == "GET" for c in self.http.call_args_list))
+
+    def test_publish_eof_stops_before_upload(self):
+        song = self.publish_song()
+        self.http.return_value = response({"plainLyrics": "old"})
+        with patch("builtins.input", side_effect=EOFError):
+            self.assertEqual(lrcget_cli.main(["publish", song]), 1)
+        self.http.assert_called_once()
+
+    def test_publish_rejects_missing_or_invalid_local_data(self):
+        song = self.audio("Band - Test.flac")
+        for text in (None, "", "plain", "[ar:Band]\n[00:00.00]", LRC):
+            with self.subTest(text=text):
+                if text is not None:
+                    song.with_suffix(".lrc").write_text(text)
+                self.assertEqual(lrcget_cli.main(["publish", str(song)]), 1)
+        self.http.assert_not_called()
+
+    def test_publish_checks_remote_before_confirming(self):
+        song = self.publish_song()
+        self.http.side_effect = HTTPError("url", 500, "server error", {}, None)
+        with patch("builtins.input") as prompt:
+            self.assertEqual(lrcget_cli.main(["publish", song]), 1)
+        prompt.assert_not_called()
+        self.http.assert_called_once()
+
+    def test_publish_does_not_retry_used_token(self):
+        song = self.publish_song()
+        self.http.side_effect = [
+            response({"plainLyrics": "old"}),
+            response({"prefix": "demo", "target": "FF" * 32}),
+            HTTPError("url", 503, "busy", {"Retry-After": "1"}, None),
+        ]
+        with patch("builtins.input", return_value="y"):
+            self.assertEqual(lrcget_cli.main(["publish", song]), 1)
+        self.assertEqual(self.http.call_count, 3)
+        self.assertNotIn("Published", self.stdout.getvalue())
+
+    def test_publish_invalid_challenge_stops_before_upload(self):
+        song = self.publish_song()
+        self.http.side_effect = [
+            response({"plainLyrics": "old"}),
+            response({"prefix": "demo", "target": "invalid"}),
+        ]
+        with patch("builtins.input", return_value="yes"):
+            self.assertEqual(lrcget_cli.main(["publish", song]), 1)
+        self.assertIn("challenge target", self.stderr.getvalue())
+        self.assertEqual(self.http.call_count, 2)
+
+    def test_publish_reports_rejection_and_continues_with_new_token(self):
+        first = self.publish_song("First")
+        second = self.publish_song("Second")
+        created = io.BytesIO()
+        created.status = 201
+        self.http.side_effect = [
+            response({"plainLyrics": "old"}),
+            response({"prefix": "first", "target": "ff" * 32}),
+            HTTPError("url", 400, "bad request", {}, response({"message": "invalid lyrics"})),
+            response({"plainLyrics": "other"}),
+            response({"prefix": "second", "target": "ff" * 32}),
+            created,
+        ]
+        with patch("builtins.input", side_effect=["y", "yes"]):
+            self.assertEqual(lrcget_cli.main(["publish", first, second]), 1)
+        self.assertIn("invalid lyrics", self.stderr.getvalue())
+        tokens = [self.http.call_args_list[i].args[0].get_header("X-publish-token")
+                  for i in (2, 5)]
+        self.assertEqual(tokens, ["first:0", "second:0"])
+        self.assertIn(f"Published {Path(second).with_suffix('.lrc')}", self.stdout.getvalue())
+
+    def test_plain_from_lrc_preserves_stanzas_and_section_labels(self):
+        synced = ("[ar:Band]\n[00:00.01][01:02.03]First\n\n[Chorus]\n"
+                  "[00:05.00] <00:05.10>Second <00:05.60>line\n[00:10.00]")
+        self.assertEqual(lrcget_cli.plain_from_lrc(synced), "First\n\n[Chorus]\nSecond line")
+
     def test_rate_limit(self):
         self.http.side_effect = [
             HTTPError("url", 429, "slow down", {"Retry-After": "10"}, None),

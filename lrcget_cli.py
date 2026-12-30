@@ -2,6 +2,8 @@
 """Save synced LRCLIB lyrics as .lrc files or embed plain lyrics as a fallback."""
 
 import argparse
+import difflib
+import hashlib
 import json
 import os
 import random
@@ -131,38 +133,85 @@ def parse_lyrics(record) -> Lyrics | None:
     return None
 
 
+def publish_token(challenge: dict) -> str:
+    """Complete LRCLIB's single-use proof of work before the five-minute expiry."""
+    if not isinstance(challenge, dict):
+        raise ValueError("invalid LRCLIB challenge")
+    prefix = challenge.get("prefix")
+    target = challenge.get("target")
+    if not isinstance(prefix, str) or not re.fullmatch(r"[!-~]+", prefix) or ":" in prefix:
+        raise ValueError("invalid LRCLIB challenge prefix")
+    if not isinstance(target, str) or not re.fullmatch(r"[0-9a-fA-F]{64}", target):
+        raise ValueError("invalid LRCLIB challenge target")
+    threshold = bytes.fromhex(target)
+    deadline = time.monotonic() + 290
+    nonce = 0
+    while time.monotonic() < deadline:
+        if hashlib.sha256(f"{prefix}{nonce}".encode()).digest() <= threshold:
+            return f"{prefix}:{nonce}"
+        nonce += 1
+    raise TimeoutError("LRCLIB publish challenge expired")
+
+
 class LRCLib:
     def __init__(self):
         self.next_request = 0.0
-        self.user_agent = "lrcget_cli/0.1"
-        if contact := os.getenv("LRCLIB_CONTACT"):
-            self.user_agent += f" ({contact})"
+        contact = os.getenv("LRCLIB_CONTACT") or "https://github.com/eklukvin/lrcget_cli"
+        self.user_agent = f"lrcget_cli/0.1 ({contact})"
 
-    def request(self, endpoint, **params):
-        request = Request(f"{API}/{endpoint}?{urlencode(params)}",
-                          headers={"User-Agent": self.user_agent})
+    def request(self, endpoint, *, data=None, token=None, **params):
+        url = f"{API}/{endpoint}"
+        if params:
+            url += "?" + urlencode(params)
+        request = Request(url, data=data, headers={"User-Agent": self.user_agent})
+        if token:
+            request.add_header("Content-Type", "application/json")
+            request.add_header("X-Publish-Token", token)
         for attempt in range(3):
             if (wait := self.next_request - time.monotonic()) > 0:
                 time.sleep(wait)
             delay = 0.5
             try:
                 with urlopen(request, timeout=20) as response:
+                    if endpoint == "publish":
+                        if response.status != 201:
+                            raise ValueError(f"unexpected publish status {response.status}")
+                        return
                     if response.headers.get_content_type() != "application/json":
                         raise ValueError("expected JSON from LRCLIB")
-                    return json.load(response)
+                    result = json.load(response)
+                    if endpoint == "get" and not isinstance(result, dict):
+                        raise ValueError("invalid LRCLIB record")
+                    return result
             except HTTPError as error:
-                error.close()
-                if error.code == 404:
+                with error:
+                    if error.code == 400 and endpoint == "publish":
+                        detail = error.read(2048).decode("utf-8", errors="replace")
+                        raise ValueError(f"LRCLIB rejected the submission: {detail or error.reason}") from error
+                if error.code == 404 and endpoint == "get":
                     return None
                 if error.code not in (429, 503):
                     raise
                 # Respect Retry-After even when the next request is for another file.
                 seconds = int(error.headers.get("Retry-After", 2 ** attempt))
                 delay = max(1, seconds) * random.uniform(1, 1.3)
-                if attempt == 2:
+                # Never replay a submission with a single-use token.
+                if token or attempt == 2:
                     raise
             finally:
                 self.next_request = time.monotonic() + delay
+
+    def get_record(self, track: Track) -> dict | None:
+        signature = dict(track_name=track.title, artist_name=track.artist,
+                         duration=track.duration)
+        if track.album:
+            signature["album_name"] = track.album
+        return self.request("get", **signature)
+
+    def publish(self, payload: dict) -> None:
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        challenge = self.request("request-challenge", data=b"")
+        self.request("publish", data=data, token=publish_token(challenge))
 
     def lookup(self, track: Track) -> Lyrics | None:
         fallback = None
@@ -170,10 +219,7 @@ class LRCLib:
         if track.artist:
             params["artist_name"] = track.artist
             if 1 <= track.duration <= 3600:
-                signature = dict(params, duration=track.duration)
-                if track.album:
-                    signature["album_name"] = track.album
-                fallback = parse_lyrics(self.request("get", **signature))
+                fallback = parse_lyrics(self.get_record(track))
                 if fallback and fallback.synced:
                     return fallback
 
@@ -291,10 +337,89 @@ def process_audio(audio: Path, client: LRCLib, args: argparse.Namespace) -> bool
     return not lookup or lyrics is not None
 
 
+def plain_from_lrc(synced: str) -> str:
+    """Keep stanza breaks and section labels, dropping LRC headers and timing."""
+    lines = []
+    has_timed_text = False
+    for line in synced.splitlines():
+        line = line.strip()
+        if re.fullmatch(r"\[[a-zA-Z]+:.*\]", line):
+            continue
+        timed = False
+        while match := TIMESTAMP.match(line):
+            timed = True
+            line = line[match.end():].lstrip()
+        line = re.sub(r"<\d+:[0-5]\d(?:[.:]\d+)?>", "", line).strip()
+        if timed and line:
+            has_timed_text = True
+        lines.append(line)
+    if not has_timed_text:
+        raise ValueError("the .lrc file contains no timestamped lyrics")
+    return "\n".join(lines).strip()
+
+
+def preview_publish(payload: dict, existing: dict | None) -> bool:
+    if existing is None:
+        print("No matching LRCLIB record found.")
+        existing = {}
+    else:
+        print(f"LRCLIB match: {existing.get('artistName')} — {existing.get('trackName')} "
+              f"({existing.get('albumName')}, {existing.get('duration')}s)")
+    changed = False
+    for field in ("syncedLyrics", "plainLyrics"):
+        original = existing.get(field)
+        if original is not None and not isinstance(original, str):
+            raise ValueError(f"invalid {field} in LRCLIB response")
+        before = (original or "").splitlines()
+        after = payload[field].splitlines()
+        if before == after:
+            continue
+        changed = True
+        for line in difflib.unified_diff(before, after, f"LRCLIB/{field}",
+                                         f"local/{field}", lineterm=""):
+            print(line.replace("\x1b", r"\x1b"))
+    if changed and existing.get("hasWordSync"):
+        print("Warning: the current version has word timing. Publishing will replace it "
+              "with line timing.")
+    return changed
+
+
+def publish_audio(audio: Path, client: LRCLib, args: argparse.Namespace) -> bool:
+    sidecar = audio.with_suffix(".lrc")
+    if not sidecar.is_file():
+        raise ValueError(f"missing lyrics file {sidecar}")
+    synced = sidecar.read_text(encoding="utf-8-sig")
+    plain = plain_from_lrc(synced)
+    track = read_track(audio)
+    if not (track.title and track.artist and track.album):
+        raise ValueError("publishing requires a title, artist and album")
+    if not 1 <= track.duration <= 3600:
+        raise ValueError("publishing requires a duration between 1 and 3600 seconds")
+    payload = dict(trackName=track.title, artistName=track.artist, albumName=track.album,
+                   duration=track.duration, syncedLyrics=synced, plainLyrics=plain)
+    print(f"\n{sidecar}\n{track.artist} — {track.title} ({track.album}, {track.duration}s)")
+    if not preview_publish(payload, client.get_record(track)):
+        print("Already up to date.")
+        return True
+    if args.dry_run:
+        print("Dry run. Nothing published.")
+        return True
+    answer = input("Publish these changes publicly to LRCLIB? [y/N] ")
+    if answer.strip().lower() not in ("y", "yes"):
+        print("Skipped.")
+        return True
+    print("Publishing to LRCLIB…", flush=True)
+    client.publish(payload)
+    print(f"Published {sidecar}")
+    return True
+
+
 def main(argv=None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     # Dispatch before parsing so options can still appear between paths.
     # argparse's parse_intermixed_args does not support subparsers.
+    if argv and argv[0] == "publish":
+        return publish(argv[1:])
     if argv and argv[0] == "get":
         argv = argv[1:]
     return get(argv)
@@ -302,8 +427,10 @@ def main(argv=None) -> int:
 
 def get(argv) -> int:
     parser = argparse.ArgumentParser(
-        usage="%(prog)s [get] [options] path [path ...]",
-        description=f"{__doc__}\n\nThe get command is the default. You can omit it.",
+        usage="%(prog)s [get] [options] path [path ...]\n"
+              "       %(prog)s publish [--dry-run] path [path ...]",
+        description=f"{__doc__}\n\nThe get command is the default. You can omit it.\n"
+                    "Use %(prog)s publish --help for public submissions.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Processing continues after individual failures.
 
@@ -313,8 +440,6 @@ Exit status
      or the scan found no audio files.
   2  Invalid arguments or missing ffprobe.""",
     )
-    parser.add_argument("paths", metavar="path", nargs="+", type=Path,
-                        help="one or more audio files or directories (recursive)")
     parser.add_argument("-f", "--force", "--overwrite", action="store_true",
                         help="refresh .lrc files or embedded lyrics, keeping .lrc on plain matches")
     parser.add_argument("--stanzas", action="store_true",
@@ -324,6 +449,34 @@ Exit status
                         help="remove embedded plain lyrics when a new or existing .lrc "
                              "has timestamps. This saves a click in players that ask "
                              "which lyrics to show.")
+    return run(parser, argv, process_audio)
+
+
+def publish(argv) -> int:
+    parser = argparse.ArgumentParser(
+        prog=f"{Path(sys.argv[0]).name} publish",
+        description="""Publish synced and plain lyrics to LRCLIB. For Song.flac, the CLI reads
+Song.lrc and derives the plain text from it. Audio stays local.""",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Each track needs a title, artist, album and duration (1–3600 seconds).
+The UTF-8 .lrc file must contain timestamped text.
+
+Review each diff. Type y to make the lyrics public or press Enter to skip.
+The CLI skips unchanged tracks and handles proof of work automatically.
+
+Exit status
+  0  All tracks succeeded or were skipped.
+  1  A track failed, no audio files were found, or input ended at a prompt.
+  2  Invalid arguments or missing ffprobe.""",
+    )
+    parser.add_argument("--dry-run", action="store_true",
+                        help="send only track metadata to LRCLIB and preview changes")
+    return run(parser, argv, publish_audio)
+
+
+def run(parser, argv, process) -> int:
+    parser.add_argument("paths", metavar="path", nargs="+", type=Path,
+                        help="one or more audio files or directories (recursive)")
     args = parser.parse_intermixed_args(argv)
     if not shutil.which("ffprobe"):
         parser.error("ffprobe is required (install FFmpeg)")
@@ -344,8 +497,11 @@ Exit status
                 continue
             seen.add(key)
             try:
-                if not process_audio(audio, client, args):
+                if not process(audio, client, args):
                     status = max(status, 1)
+            except EOFError:
+                print("No confirmation received. Stopping.", file=sys.stderr)
+                return 1
             except (OSError, ValueError, UnreadableFileError, HTTPException,
                     subprocess.TimeoutExpired) as error:
                 print(f"{audio}: {error}", file=sys.stderr)
